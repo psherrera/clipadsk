@@ -35,7 +35,7 @@ import sys
 import http.cookiejar
 from pathlib import Path
 from typing import Optional, Any, List
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -78,7 +78,7 @@ except ImportError:  # pragma: no cover
     TTLCache = None
 
 
-APP_VERSION = "3.4.0"
+APP_VERSION = "3.4.1"
 @contextlib.asynccontextmanager
 async def lifespan(_app):
     task = asyncio.create_task(watch_loop())
@@ -600,10 +600,45 @@ def detect_bunny_embed(page_url: str) -> Optional[str]:
     return None
 
 
+# ─── FACEBOOK ────────────────────────────────────────────────────────────────
+
+def is_facebook_share(url: str) -> bool:
+    """Enlace corto del botón Compartir (facebook.com/share/...)."""
+    return host_matches(url, FACEBOOK_DOMAINS) and urlparse(url).path.startswith('/share/')
+
+
+def resolve_facebook_share(url: str) -> str:
+    """Sigue un enlace /share/ hasta la dirección de la publicación. Si no puede, devuelve el original."""
+    try:
+        with requests.get(url, headers={'User-Agent': DESKTOP_UA, 'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+                                        'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+                                        'Sec-Fetch-Mode': 'navigate'}, stream=True, timeout=15) as r:
+            final = r.url
+        parsed = urlparse(final)
+        if (not host_matches(final, FACEBOOK_DOMAINS) or is_facebook_share(final)
+                or parsed.path.startswith(('/login', '/checkpoint'))):
+            logger.warning(f"No se pudo expandir el enlace de Facebook {url} (quedó en {parsed.path[:60]})")
+            return url
+        # Solo los parámetros que identifican la publicación (afuera rdid y demás rastreo)
+        keep = {k: v for k, v in parse_qs(parsed.query).items() if k in ('fbid', 'set', 'v', 'story_fbid', 'id')}
+        return urlunparse(parsed._replace(query=urlencode(keep, doseq=True), fragment=''))
+    except Exception as e:
+        logger.warning(f"No se pudo expandir el enlace de Facebook {url}: {str(e)[:200]}")
+        return url
+
+
+def facebook_gallery_urls(url: str) -> list:
+    """Direcciones a probar con gallery-dl. Para /posts/<número>, primero el álbum de la publicación."""
+    m = re.search(r'/posts/(?:[^/?#]+/)?(\d+)/?(?:[?#]|$)', url)
+    return [f"https://www.facebook.com/media/set/?set=pcb.{m.group(1)}", url] if m else [url]
+
+
 async def resolve_url(raw_url: str) -> str:
     url = sanitize_url(raw_url)
     if not url.startswith(('http://', 'https://')):
         raise HTTPException(status_code=400, detail="La URL debe empezar con http:// o https://")
+    if is_facebook_share(url):
+        return await run_light(resolve_facebook_share, url)
     bunny = await run_light(detect_bunny_embed, url)
     if bunny:
         logger.info(f"Bunny embed encontrado en {url} → {bunny}")
@@ -741,11 +776,31 @@ def remember_carousel(url: str, data: dict) -> dict:
     return data
 
 
+def get_facebook_carousel(url: str) -> Optional[dict]:
+    """Fotos de una publicación de Facebook, con gallery-dl (bloqueante)."""
+    cookies = find_cookie_file(url)
+    for candidate in facebook_gallery_urls(url):
+        files = get_instagram_carousel_info(candidate, cookies)
+        if not files:
+            continue
+        data = carousel_from_gallery(files)
+        if data['items']:
+            meta = files[0].get('metadata') or {}
+            data.update(platform='Facebook', username=meta.get('username') or 'facebook',
+                        description=meta.get('caption') or '')
+            return data
+    return None
+
+
 def get_carousel(url: str, try_instaloader: bool = True) -> Optional[dict]:
-    """Ítems de un carrusel de Instagram (bloqueante). Usa la caché, después instaloader y por último gallery-dl."""
+    """Ítems de un carrusel de Instagram o Facebook (bloqueante).
+    Usa la caché; en Instagram prueba instaloader y por último gallery-dl."""
     hit = _CAROUSEL_CACHE.get(url)
     if hit and time.time() - hit[0] < CAROUSEL_TTL:
         return hit[1]
+    if host_matches(url, FACEBOOK_DOMAINS):
+        data = get_facebook_carousel(url)
+        return remember_carousel(url, data) if data else None
     if try_instaloader and instaloader:
         try:
             ig = get_instagram_info(url)
@@ -765,19 +820,20 @@ def carousel_info_response(data: dict) -> dict:
     """Respuesta de /api/video-info para un carrusel: incluye la lista de miniaturas para la galería."""
     items = data['items']
     n, n_videos = len(items), sum(1 for i in items if i['is_video'])
-    title = data.get('description') or f"Carrusel de Instagram {data.get('shortcode', '')}".strip()
+    platform = data.get('platform') or 'Instagram'
+    title = data.get('description') or f"Carrusel de {platform} {data.get('shortcode', '')}".strip()
     first_thumb = next((i['thumb'] for i in items if i.get('thumb')), None)
     thumb = proxied_thumbnail(first_thumb)
     kind = 'archivos' if n_videos else 'imágenes'
     return {
         'title': title[:100] + ('...' if len(title) > 100 else ''), 'thumbnail': thumb, 'max_res_thumbnail': thumb,
-        'duration': None, 'uploader': data.get('username') or 'Instagram', 'description': data.get('description') or '',
+        'duration': None, 'uploader': data.get('username') or platform, 'description': data.get('description') or '',
         'copy': (data.get('description') or '').strip()[:8000],
         'formats': [{'format_id': 'carousel_images', 'ext': 'zip', 'resolution': 'Carrusel (ZIP)', 'filesize': None,
                      'label': f"Todo el carrusel: {n} {kind} (.zip)"}],
         'carousel': [{'index': k, 'thumb': proxied_thumbnail(i.get('thumb')), 'is_video': i['is_video'], 'ext': i['ext']}
                      for k, i in enumerate(items)],
-        'has_ffmpeg': HAS_FFMPEG, 'has_subtitles': False, 'can_transcribe': True,
+        'has_ffmpeg': HAS_FFMPEG, 'has_subtitles': False, 'can_transcribe': platform == 'Instagram',
     }
 
 
@@ -1003,6 +1059,11 @@ async def get_video_info(req: VideoRequest):
                     "Instagram no dejó ver esta publicación porque Clipadsk no tiene tu sesión de Instagram "
                     "(falta o venció). Entrá a instagram.com con tu cuenta, exportá las cookies de nuevo y "
                     "guardalas como cookies_ig.txt en la carpeta de Clipadsk. Después reiniciá Clipadsk."))
+        if host_matches(url, FACEBOOK_DOMAINS):
+            # yt-dlp solo entiende videos: las publicaciones de fotos van por gallery-dl
+            data = await run_blocking(get_carousel, url)
+            if data:
+                return carousel_info_response(data)
         raise HTTPException(status_code=400, detail=friendly_error(last_error))
 
     # Carrusel con varios videos: yt-dlp lo devuelve como lista → galería
@@ -1402,7 +1463,7 @@ async def download_video(req: VideoRequest, background_tasks: BackgroundTasks):
         ok = await run_blocking(_build_carousel_zip, items, selected, zip_path)
         _remove_later(background_tasks, zip_path)
         if not ok:
-            raise HTTPException(status_code=502, detail="Instagram no dejó bajar las fotos. Probá de nuevo en un rato.")
+            raise HTTPException(status_code=502, detail="El sitio no dejó bajar las fotos. Probá de nuevo en un rato.")
         return FileResponse(zip_path, filename=f"carrusel_{user}_{file_uid[:6]}.zip", media_type='application/zip')
 
     # Instagram con instaloader

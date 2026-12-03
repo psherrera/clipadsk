@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 3.4.1 — 2026-12-03
+
+- Los enlaces `facebook.com/share/...` se expanden a la dirección de la publicación.
+- **Fotos de Facebook (en curso, todavía no funciona)**: si falla el motor de video se intenta leer las fotos con gallery-dl. En la prueba real del 03/12 no devolvió fotos.
+
 ## 3.4.0 — 2026-11-13
 
 ### Nuevo

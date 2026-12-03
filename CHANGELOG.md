@@ -3,7 +3,8 @@
 ## 3.4.1 — 2026-12-03
 
 - Los enlaces `facebook.com/share/...` se expanden a la dirección de la publicación.
-- **Fotos de Facebook (en curso, todavía no funciona)**: si falla el motor de video se intenta leer las fotos con gallery-dl. En la prueba real del 03/12 no devolvió fotos.
+- **Fotos de Facebook**: las publicaciones públicas con fotos se abren en la galería (probado el 03/12 con un post de 17 fotos).
+- Se convierten los enlaces `story.php`, se acepta `backend/cookies_fb.txt` para publicaciones que no son públicas y el error lo explica.
 
 ## 3.4.0 — 2026-11-13
 

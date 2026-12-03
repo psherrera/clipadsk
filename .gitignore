@@ -17,6 +17,7 @@ backend/transcripts_cache.json
 backend/transcripts_cache.json.migrated
 backend/cookies.txt
 backend/cookies_ig.txt
+backend/cookies_fb.txt
 backend/NULL
 backend/clipadsk.db
 backend/*.mp4
@@ -57,6 +58,7 @@ build/
 # Archivos de configuración locales y ejecutables grandes
 cookies.txt
 cookies_ig.txt
+cookies_fb.txt
 Clipa.exe
 
 # Configuración personal del editor / temporales

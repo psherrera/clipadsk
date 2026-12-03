@@ -426,6 +426,8 @@ def find_cookie_file(url: str) -> Optional[str]:
     if env_file:
         return env_file
     names = ['cookies_ig.txt', 'cookies.txt'] if is_instagram else ['cookies.txt']
+    if host_matches(url, FACEBOOK_DOMAINS):
+        names = ['cookies_fb.txt', 'cookies.txt']
     candidates = [os.environ.get('COOKIES_PATH', '')]
     for name in names:
         candidates += [f'/etc/secrets/{name}', os.path.join(BASE_DIR, name), os.path.join(ROOT_DIR, name),
@@ -628,7 +630,13 @@ def resolve_facebook_share(url: str) -> str:
 
 
 def facebook_gallery_urls(url: str) -> list:
-    """Direcciones a probar con gallery-dl. Para /posts/<número>, primero el álbum de la publicación."""
+    """Direcciones a probar con gallery-dl. Para /posts/<número>, primero el álbum de la publicación.
+    gallery-dl no reconoce story.php: se prueba el álbum y la forma permalink.php."""
+    parsed = urlparse(url)
+    if parsed.path in ('/story.php', '/permalink.php'):
+        story = parse_qs(parsed.query).get('story_fbid', [''])[0]
+        permalink = urlunparse(parsed._replace(path='/permalink.php'))
+        return [f"https://www.facebook.com/media/set/?set=pcb.{story}", permalink] if story.isdigit() else [permalink]
     m = re.search(r'/posts/(?:[^/?#]+/)?(\d+)/?(?:[?#]|$)', url)
     return [f"https://www.facebook.com/media/set/?set=pcb.{m.group(1)}", url] if m else [url]
 
@@ -1064,6 +1072,11 @@ async def get_video_info(req: VideoRequest):
             data = await run_blocking(get_carousel, url)
             if data:
                 return carousel_info_response(data)
+            if 'Cannot parse data' in last_error:
+                raise HTTPException(status_code=400, detail=(
+                    "Facebook no dejó leer esta publicación. Probá abrirla en una ventana privada: si no se ve, "
+                    "no es pública y Clipadsk necesita las cookies de una cuenta que pueda verla, guardadas como "
+                    "cookies_fb.txt en la carpeta backend."))
         raise HTTPException(status_code=400, detail=friendly_error(last_error))
 
     # Carrusel con varios videos: yt-dlp lo devuelve como lista → galería

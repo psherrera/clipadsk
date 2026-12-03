@@ -38,7 +38,7 @@ if (Test-Path (Join-Path $root 'frontend')) {
 
 # Copiar backend excluyendo downloads y model
 if (Test-Path (Join-Path $root 'backend')) {
-    Safe-RoboCopy (Join-Path $root 'backend') (Join-Path $temp 'backend') @('downloads','model','venv','__pycache__') @('clipadsk.db','transcripts_cache.json','transcripts_cache.json.migrated','cookies.txt','cookies_ig.txt','.env','*.mp4','*.mp3','*.wav','*.ogg','test_*.html')
+    Safe-RoboCopy (Join-Path $root 'backend') (Join-Path $temp 'backend') @('downloads','model','venv','__pycache__') @('clipadsk.db','transcripts_cache.json','transcripts_cache.json.migrated','cookies.txt','cookies_ig.txt','cookies_fb.txt','.env','*.mp4','*.mp3','*.wav','*.ogg','test_*.html')
 }
 
 # Copiar ficheros sueltos

@@ -41,6 +41,13 @@ def test_gallery_urls():
     assert main.facebook_gallery_urls(photo) == [photo]
 
 
+def test_gallery_urls_story_php():
+    story = "https://www.facebook.com/story.php?story_fbid=4780501528893504&id=100008011112042"
+    assert main.facebook_gallery_urls(story) == [
+        "https://www.facebook.com/media/set/?set=pcb.4780501528893504",
+        "https://www.facebook.com/permalink.php?story_fbid=4780501528893504&id=100008011112042"]
+
+
 def test_video_info_falls_back_to_photos(monkeypatch):
     main._CAROUSEL_CACHE.clear()
 

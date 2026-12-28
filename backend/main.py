@@ -35,7 +35,7 @@ import sys
 import http.cookiejar
 from pathlib import Path
 from typing import Optional, Any, List
-from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse, urlunparse
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -78,7 +78,9 @@ except ImportError:  # pragma: no cover
     TTLCache = None
 
 
-APP_VERSION = "3.4.1"
+APP_VERSION = "3.4.2"
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app):
     task = asyncio.create_task(watch_loop())
@@ -115,7 +117,7 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-Clipa-Faltaron"],
 )
 
 
@@ -641,12 +643,57 @@ def facebook_gallery_urls(url: str) -> list:
     return [f"https://www.facebook.com/media/set/?set=pcb.{m.group(1)}", url] if m else [url]
 
 
+# ─── INSTAGRAM: ENLACES DE COMPARTIR ─────────────────────────────────────────
+
+_INSTAGRAM_POST = re.compile(r'^/(?:[^/]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)')
+
+
+def is_instagram_share(url: str) -> bool:
+    """Enlace corto del botón Compartir (instagram.com/share/...)."""
+    return host_matches(url, INSTAGRAM_DOMAINS) and urlparse(url).path.startswith('/share/')
+
+
+def _instagram_post_url(url: str) -> Optional[str]:
+    """Dirección limpia de la publicación, o None si la URL no lleva a una."""
+    parsed = urlparse(url)
+    if parsed.path.startswith('/accounts/login'):  # pide sesión, pero dice adónde iba
+        parsed = urlparse(urljoin(url, parse_qs(parsed.query).get('next', [''])[0]))
+        url = parsed.geturl()
+    if not host_matches(url, INSTAGRAM_DOMAINS) or parsed.path.startswith('/share/'):
+        return None
+    m = _INSTAGRAM_POST.match(parsed.path)
+    return f"https://www.instagram.com/{m.group(1)}/{m.group(2)}/" if m else None
+
+
+def resolve_instagram_share(url: str) -> str:
+    """Sigue un enlace /share/ hasta la publicación (sin sesión y, si no alcanza, con las cookies).
+    Si no puede, devuelve el original."""
+    cookie_path = find_cookie_file(url)
+    for path in [None, cookie_path] if cookie_path else [None]:
+        try:
+            jar = None
+            if path:
+                jar = http.cookiejar.MozillaCookieJar(path)
+                jar.load(ignore_discard=True, ignore_expires=True)
+            with requests.get(url, headers={'User-Agent': DESKTOP_UA, 'Accept-Language': 'es-419,es;q=0.9,en;q=0.8'},
+                              cookies=jar, stream=True, timeout=15) as r:
+                found = _instagram_post_url(r.url)
+            if found:
+                return found
+        except Exception as e:
+            logger.debug(f"Enlace de Instagram {url}: {str(e)[:200]}")
+    logger.warning(f"No se pudo expandir el enlace de Instagram {url}")
+    return url
+
+
 async def resolve_url(raw_url: str) -> str:
     url = sanitize_url(raw_url)
     if not url.startswith(('http://', 'https://')):
         raise HTTPException(status_code=400, detail="La URL debe empezar con http:// o https://")
     if is_facebook_share(url):
         return await run_light(resolve_facebook_share, url)
+    if is_instagram_share(url):
+        return await run_light(resolve_instagram_share, url)
     bunny = await run_light(detect_bunny_embed, url)
     if bunny:
         logger.info(f"Bunny embed encontrado en {url} → {bunny}")
@@ -712,6 +759,7 @@ def _gallery_dl_inprocess(url: str, cookies_path: Optional[str]) -> Optional[lis
             gdl_config.clear()
             if cookies_path and os.path.exists(cookies_path):
                 gdl_config.set(("extractor",), "cookies", cookies_path)
+            gdl_config.set(("extractor", "instagram"), "videos", "merged")
             job = gdl_job.DataJob(url, file=None)
             job.run()
         return [{"url": item[1], "metadata": item[2]} for item in job.data
@@ -731,7 +779,8 @@ def get_instagram_carousel_info(url: str, cookies_path: Optional[str] = None) ->
     gallery_dl = next((c for c in candidates if os.path.exists(c)), None) or shutil.which("gallery-dl")
     if not gallery_dl:
         return _gallery_dl_inprocess(url, cookies_path)
-    cmd = [gallery_dl, "-j"]
+    # videos=merged: dirección directa del .mp4. Por defecto gallery-dl devuelve "ytdl:..." (solo la entiende él).
+    cmd = [gallery_dl, "-j", "-o", "extractor.instagram.videos=merged"]
     if cookies_path and os.path.exists(cookies_path):
         cmd += ["--cookies", cookies_path]
     cmd.append(url)
@@ -770,7 +819,10 @@ def carousel_from_gallery(files: list) -> dict:
         ext = (meta.get('extension') or '').lower()
         is_video = ext in ('mp4', 'mov', 'webm', 'm4v') or bool(meta.get('video_url'))
         thumb = meta.get('display_url') or (None if is_video else f.get('url'))
-        items.append({'url': f.get('url'), 'thumb': thumb, 'is_video': is_video, 'ext': _clean_ext(ext, is_video)})
+        url = f.get('url')
+        if str(url or '').startswith('ytdl:') and meta.get('video_url'):
+            url = meta['video_url']
+        items.append({'url': url, 'thumb': thumb, 'is_video': is_video, 'ext': _clean_ext(ext, is_video)})
     meta = (files[0].get('metadata') or {}) if files else {}
     return {'items': [i for i in items if i['url']], 'username': meta.get('username') or 'instagram',
             'description': meta.get('description') or '', 'shortcode': meta.get('post_shortcode') or meta.get('shortcode') or ''}
@@ -1310,6 +1362,15 @@ ALLOWED_AUDIO_EXTENSIONS = {'.ogg', '.opus', '.mp3', '.m4a', '.wav', '.mp4', '.a
 VIDEO_EXTS = {'.mp4', '.mov', '.avi', '.mkv', '.webm'}
 
 
+def file_fingerprint(path: str) -> str:
+    """Huella del contenido: distingue dos archivos que se llaman igual."""
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()[:16]
+
+
 async def save_upload(file: UploadFile, dest: str, max_mb: int) -> float:
     """Guarda el archivo subido en disco por partes (sin cargarlo entero en memoria)."""
     size = 0
@@ -1347,6 +1408,7 @@ async def transcript_audio_file(
     with tempfile.TemporaryDirectory() as tmpdir:
         input_path = os.path.join(tmpdir, f"input{ext}")
         size_mb = await save_upload(file, input_path, MAX_UPLOAD_MB)
+        file_key = await run_light(file_fingerprint, input_path)
         update_progress(uid, 5, "Archivo recibido en el servidor...")
         add_log(uid, f"Archivo recibido: {file.filename} ({size_mb:.2f} MB)")
 
@@ -1378,7 +1440,8 @@ async def transcript_audio_file(
             add_log(uid, "Transcripción de archivo completada.")
             payload = {"transcript": text, "srt": generate_srt_from_segments(segments), "segments": segments,
                        "raw_transcript": ensure_paragraphs(raw_text),
-                       "method": method, "filename": file.filename, "size_mb": round(size_mb, 2)}
+                       "method": method, "filename": file.filename, "file_key": file_key,
+                       "size_mb": round(size_mb, 2)}
             if warnings:
                 payload["warnings"] = warnings
             store_result(uid, payload)
@@ -1414,17 +1477,17 @@ def _fetch_carousel_item(item: dict) -> bytes:
     return r.content
 
 
-def _build_carousel_zip(items: list, selected: list, zip_path: str) -> int:
-    """Arma el ZIP con los ítems elegidos. Devuelve cuántos se pudieron bajar."""
-    ok = 0
+def _build_carousel_zip(items: list, selected: list, zip_path: str) -> list:
+    """Arma el ZIP con los ítems elegidos. Devuelve las posiciones que NO se pudieron bajar."""
+    failed = []
     with zipfile.ZipFile(zip_path, 'w') as zf:
         for idx in selected:
             try:
                 zf.writestr(_carousel_name(idx, items[idx]), _fetch_carousel_item(items[idx]))
-                ok += 1
             except Exception as e:
+                failed.append(idx)
                 logger.warning(f"Error descargando el archivo {idx + 1} del carrusel: {e}")
-    return ok
+    return failed
 
 
 def _save_carousel_item(item: dict, path: str):
@@ -1473,11 +1536,12 @@ async def download_video(req: VideoRequest, background_tasks: BackgroundTasks):
             media_type = mimetypes.guess_type(path)[0] or 'application/octet-stream'
             return FileResponse(path, filename=f"carrusel_{user}_{_carousel_name(idx, items[idx])}", media_type=media_type)
         zip_path = os.path.join(DOWNLOAD_FOLDER, f"instagram_carousel_{file_uid}.zip")
-        ok = await run_blocking(_build_carousel_zip, items, selected, zip_path)
+        failed = await run_blocking(_build_carousel_zip, items, selected, zip_path)
         _remove_later(background_tasks, zip_path)
-        if not ok:
+        if len(failed) == len(selected):
             raise HTTPException(status_code=502, detail="El sitio no dejó bajar las fotos. Probá de nuevo en un rato.")
-        return FileResponse(zip_path, filename=f"carrusel_{user}_{file_uid[:6]}.zip", media_type='application/zip')
+        return FileResponse(zip_path, filename=f"carrusel_{user}_{file_uid[:6]}.zip", media_type='application/zip',
+                            headers={'X-Clipa-Faltaron': ",".join(str(i + 1) for i in failed)} if failed else None)
 
     # Instagram con instaloader
     if host_matches(url, INSTAGRAM_DOMAINS) and instaloader:
@@ -1828,6 +1892,10 @@ async def _fill_job_metadata(job: dict):
         logger.debug(f"No se pudo obtener el título para el trabajo {job['id']}: {e}")
 
 
+KEPT_EDITED_MSG = ("Ya tenías este enlace corregido a mano: esa versión quedó intacta en el Historial "
+                   "y esta se guardó como una entrada aparte.")
+
+
 async def _run_job(job: dict):
     job["status"] = "running"
     update_progress(job["id"], 2, "Preparando...")
@@ -1840,6 +1908,8 @@ async def _run_job(job: dict):
                  "method": payload.get("method"), "transcript": payload["transcript"],
                  "raw_transcript": payload.get("raw_transcript", ""), "srt": payload.get("srt", ""),
                  "segments": payload.get("segments", [])}
+        if await run_light(hist.has_edited, DB_FILE, entry):
+            payload = {**payload, "warnings": [*payload.get("warnings", []), KEPT_EDITED_MSG]}
         job["history_id"] = await run_light(hist.upsert, DB_FILE, entry)
         job["result"] = {**payload, "history_id": job["history_id"], "title": entry["title"],
                          "uploader": entry["uploader"], "duration": entry["duration"]}
@@ -2273,6 +2343,7 @@ class HistoryEntry(BaseModel):
     srt: Optional[str] = ""
     segments: list = []
     date: Optional[str] = None
+    file_key: Optional[str] = ""   # huella del archivo subido (la devuelve /api/transcript-file)
 
 
 class HistoryPatch(BaseModel):
@@ -2697,24 +2768,50 @@ def _git(repo: str, *args) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], capture_output=True, text=True, cwd=repo, timeout=300)
 
 
+def _local_work(repo: str) -> bool:
+    """¿Hay cambios sin commitear o commits sin subir? Si git no puede contestar, se asume que sí."""
+    try:
+        status = _git(repo, "status", "--porcelain", "--untracked-files=no")
+        ahead = _git(repo, "rev-list", "--count", f"origin/{GITHUB_BRANCH}..HEAD")
+    except Exception:
+        return True
+    return status.returncode != 0 or ahead.returncode != 0 or bool(status.stdout.strip()) or ahead.stdout.strip() != "0"
+
+
 def _update_with_git(repo: str) -> tuple:
     """
-    git pull. Si hay cambios locales en archivos de la app (versiones viejas modificaban
-    yt-dlp.exe al "Actualizar motor"), se guardan con git stash y se reintenta.
-    Devuelve (hubo_cambios, salida, error).
+    Trae la versión nueva con git sin perder cambios locales. Devuelve (hubo_cambios, salida, error, aviso).
+    - Primero solo descarga (fetch): sin internet no se toca ningún archivo.
+    - Si los cambios locales estorban, se apartan con git stash, se actualiza y se vuelven a poner.
+      Si chocan con la versión nueva, quedan guardados en el stash y se avisa.
     """
     try:
-        res = _git(repo, "pull", "--ff-only", "origin", GITHUB_BRANCH)
+        res = _git(repo, "fetch", "origin", GITHUB_BRANCH)
         if res.returncode != 0:
-            logger.info(f"git pull falló, se reintenta con stash: {res.stderr.strip()[-300:]}")
-            _git(repo, "stash", "push", "-m", f"clipadsk-actualizar {time.strftime('%Y-%m-%d %H:%M')}")
-            res = _git(repo, "pull", "--ff-only", "origin", GITHUB_BRANCH)
+            return False, "", f"No se pudo descargar de GitHub: {res.stderr.strip()[-300:]}", None
+        before = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        res = _git(repo, "merge", "--ff-only", "FETCH_HEAD")
+        notice = None
+        if res.returncode != 0:
+            logger.info(f"git merge falló, se reintenta con stash: {res.stderr.strip()[-300:]}")
+            who = ("-c", "user.name=Clipadsk", "-c", "user.email=clipadsk@localhost")  # stash exige un autor
+            old_stash = _git(repo, "rev-parse", "-q", "--verify", "refs/stash").stdout.strip()
+            _git(repo, *who, "stash", "push", "-m", f"clipadsk-actualizar {time.strftime('%Y-%m-%d %H:%M')}")
+            new_stash = _git(repo, "rev-parse", "-q", "--verify", "refs/stash").stdout.strip()
+            stashed = bool(new_stash) and new_stash != old_stash
+            if stashed:
+                res = _git(repo, "merge", "--ff-only", "FETCH_HEAD")
+                if _git(repo, *who, "stash", "pop").returncode != 0:
+                    # Chocan con lo nuevo: se deja la app limpia; git conserva el stash cuando el pop falla
+                    _git(repo, "reset", "--hard", "HEAD")
+                    notice = ("Tenías cambios propios en archivos de Clipadsk que chocan con la versión nueva. No se "
+                              "perdieron: están guardados en git stash (para verlos: git stash show -p).")
+        after = _git(repo, "rev-parse", "HEAD").stdout.strip()
     except Exception as e:
-        return False, "", str(e)
-    out = res.stdout.strip()
+        return False, "", str(e), None
     if res.returncode != 0:
-        return False, out, f"git pull salió con código {res.returncode}: {res.stderr.strip()[-400:]}"
-    return not ("Already up to date" in out or "Ya está actualizado" in out), out, None
+        return False, res.stdout.strip(), f"git no pudo unir la versión nueva: {res.stderr.strip()[-400:]}", notice
+    return before != after, res.stdout.strip(), None, notice
 
 
 FROZEN_UPDATE_MSG = ("Este Clipa.exe trae el programa adentro y no se puede actualizar desde la app. "
@@ -2726,7 +2823,7 @@ def _update_app() -> dict:
     if getattr(sys, 'frozen', False):
         return {"error": FROZEN_UPDATE_MSG}
     protected = [os.path.join(d, n) for d in (ROOT_DIR, BASE_DIR) for n in (".env", "cookies.txt", "cookies_ig.txt")]
-    backups = {}
+    backups, notice = {}, None
     for path in protected:
         if os.path.exists(path):
             try:
@@ -2739,8 +2836,10 @@ def _update_app() -> dict:
     use_git = os.path.isdir(os.path.join(repo, '.git')) and shutil.which('git')
     try:
         if use_git:
-            changed, output, error = _update_with_git(repo)
-            if error:  # último recurso: bajar el ZIP de GitHub y copiarlo encima
+            changed, output, error, notice = _update_with_git(repo)
+            if error and _local_work(repo):
+                error += " No se usó el ZIP de GitHub para no pisar cambios propios de esta carpeta."
+            elif error:  # último recurso: bajar el ZIP de GitHub y copiarlo encima
                 logger.warning(f"Actualización con git falló ({error}); se usa el ZIP de GitHub")
                 n, error = _update_from_zip(ROOT_DIR)
                 changed, output = n > 0, f"{n} archivos actualizados desde GitHub (ZIP)"
@@ -2756,12 +2855,14 @@ def _update_app() -> dict:
                 logger.warning(f"No se pudo restaurar {path}: {e}")
 
     if error:
-        return {"error": f"Error al actualizar: {error}"}
+        return {"error": f"Error al actualizar: {error}" + (f" {notice}" if notice else "")}
     if not changed:
         return {"status": "ok", "message": "La aplicación ya está actualizada. No hay cambios nuevos.", "output": output}
 
     ok, pip_out = _pip_install_requirements()
     msg = "✅ Aplicación actualizada. Cerrá y volvé a abrir Clipadsk para aplicar los cambios."
+    if notice:
+        msg += f" ⚠️ {notice}"
     if not ok:
         msg += f" ⚠️ No se pudieron instalar algunas dependencias: {pip_out}"
     return {"status": "ok", "message": msg, "output": output}

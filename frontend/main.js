@@ -926,6 +926,8 @@ document.addEventListener('DOMContentLoaded', () => {
             document.body.appendChild(a); a.click();
             URL.revokeObjectURL(a.href); a.remove();
             updateProgress(100, 'Descarga completada!');
+            const missing = window.ClipaV3?.missingNotice(r);
+            if (missing) showToast(missing, 'error', 10000);
             setTimeout(() => downloadProgress?.classList.add('hidden'), 4000);
         } catch (err) {
             clearInterval(downloadInterval);
@@ -1616,7 +1618,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (titleEl) titleEl.textContent = file.name;
             if (uploaderEl) uploaderEl.textContent = '';
 
-            saveToHistory({ url: `whatsapp:${file.name}`, platform: 'whatsapp', title: file.name, transcript: data.transcript, raw_transcript: data.raw_transcript, srt: data.srt, segments: data.segments, method: data.method, lang: selectedTargetLang });
+            saveToHistory({ url: `whatsapp:${file.name}`, platform: 'whatsapp', file_key: data.file_key, title: file.name, transcript: data.transcript, raw_transcript: data.raw_transcript, srt: data.srt, segments: data.segments, method: data.method, lang: selectedTargetLang });
 
         } catch (err) {
             clearInterval(localPollInterval);
@@ -1736,7 +1738,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (titleEl) titleEl.textContent = file.name;
             if (uploaderEl) uploaderEl.textContent = '';
 
-            saveToHistory({ url: `video:${file.name}`, platform: 'video', title: file.name, transcript: response.transcript, raw_transcript: response.raw_transcript, srt: response.srt, segments: response.segments, method: response.method, lang: selectedTargetLang });
+            saveToHistory({ url: `video:${file.name}`, platform: 'video', file_key: response.file_key, title: file.name, transcript: response.transcript, raw_transcript: response.raw_transcript, srt: response.srt, segments: response.segments, method: response.method, lang: selectedTargetLang });
 
         } catch (err) {
             clearInterval(serverPollInterval);

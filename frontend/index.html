@@ -24,11 +24,11 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 
-    <link rel="stylesheet" href="style.css?v=3.4">
+    <link rel="stylesheet" href="style.css?v=3.4.2">
     <!-- Tailwind compilado (después de style.css, igual que antes con el CDN) -->
-    <link rel="stylesheet" href="vendor/tailwind.css?v=3.4">
+    <link rel="stylesheet" href="vendor/tailwind.css?v=3.4.2">
     <!-- Componentes de la versión 3 (visualizador, trabajos, diálogos) -->
-    <link rel="stylesheet" href="v3.css?v=3.4">
+    <link rel="stylesheet" href="v3.css?v=3.4.2">
     <!-- JSZip: crear archivos .zip en el navegador sin backend -->
     <script src="vendor/jszip.min.js"></script>
 </head>
@@ -41,7 +41,7 @@
             <img src="logo.png" alt="" class="sidebar-logo">
             <div>
                 <p class="sidebar-title">Clipadsk</p>
-                <p class="sidebar-version">versión 3.4</p>
+                <p class="sidebar-version">versión 3.4.2</p>
             </div>
             <button id="sidebar-close-btn" class="sidebar-close" aria-label="Cerrar menú">
                 <span class="material-symbols-outlined">close</span>
@@ -520,9 +520,9 @@
     </div>
 
     <!-- v3.js va antes que main.js: define window.ClipaV3, que main.js usa -->
-    <script src="vendor/qrcode.min.js?v=3.4" defer></script>
-    <script src="v3.js?v=3.4" defer></script>
-    <script src="main.js?v=3.4" defer></script>
+    <script src="vendor/qrcode.min.js?v=3.4.2" defer></script>
+    <script src="v3.js?v=3.4.2" defer></script>
+    <script src="main.js?v=3.4.2" defer></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {

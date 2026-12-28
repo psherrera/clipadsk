@@ -114,7 +114,7 @@ def test_update_from_zip_keeps_user_files(tmp_path, monkeypatch):
     assert main._update_from_zip(str(root)) == (0, None)  # segunda vez: nada que cambiar
 
 
-def test_update_with_git_stashes_local_changes(tmp_path):
+def test_update_with_git_handles_old_modified_exe(tmp_path):
     """Una instalación vieja con yt-dlp.exe modificado igual se actualiza (los cambios van a git stash)."""
     import subprocess as sp
 
@@ -130,8 +130,8 @@ def test_update_with_git_stashes_local_changes(tmp_path):
     (remote / "yt-dlp.exe").unlink(); (remote / "nuevo.py").write_text("x")
     g(remote, "add", "-A"); g(remote, "commit", "-qm", "v2")
     (local / "yt-dlp.exe").write_text("actualizado por la version vieja")  # cambio local
-    changed, out, err = main._update_with_git(str(local))
-    assert err is None and changed
+    changed, out, err, notice = main._update_with_git(str(local))
+    assert err is None and changed and "git stash" in notice
     assert (local / "nuevo.py").exists() and not (local / "yt-dlp.exe").exists()
 
 

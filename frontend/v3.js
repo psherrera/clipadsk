@@ -78,6 +78,13 @@
         return plain ? plain[1] : fallback;
     }
 
+    /** Aviso si el .zip de un carrusel salió incompleto (el servidor manda qué archivos faltaron). */
+    function missingNotice(response) {
+        const nums = (response.headers.get('X-Clipa-Faltaron') || '').split(',').filter(Boolean);
+        if (!nums.length) return '';
+        return `El .zip está incompleto: ${nums.length === 1 ? 'no se pudo bajar el archivo' : 'no se pudieron bajar los archivos'} ${nums.join(', ')} del carrusel. Probá de nuevo en un rato.`;
+    }
+
     // ─── Diálogos propios (reemplazan confirm() y prompt() del navegador) ────────
     function dialog({ title = 'Clipadsk', message = '', okText = 'Aceptar', cancelText = 'Cancelar',
                       input = false, placeholder = '', danger = false, html = false } = {}) {
@@ -1504,7 +1511,9 @@
                 const r = await api('/download', { method: 'POST', body: { url: info.url, format_id: 'carousel_images', items: indexes.sort((a, b) => a - b) } });
                 const blob = await r.blob();
                 downloadBlob(blob, filenameFrom(r, indexes.length === 1 ? 'carrusel.jpg' : 'carrusel.zip'));
-                toast(indexes.length === 1 ? 'Archivo descargado' : `${indexes.length} archivos descargados en un .zip`, 'success');
+                const missing = missingNotice(r);
+                if (missing) toast(missing, 'error', 10000);
+                else toast(indexes.length === 1 ? 'Archivo descargado' : `${indexes.length} archivos descargados en un .zip`, 'success');
             } catch (err) {
                 toast(err.message || 'No se pudo descargar', 'error');
             } finally {
@@ -2190,6 +2199,6 @@
         motor,
         copyBox,
         version: '3.0.0', api, history, jobs, viewer, confirm: confirmDialog, prompt: promptDialog, dialog,
-        formatQuote, linkAt, fmtTime, parseTime, youtubeId, estimateTranscription,
+        missingNotice, formatQuote, linkAt, fmtTime, parseTime, youtubeId, estimateTranscription,
     };
 })();

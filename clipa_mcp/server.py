@@ -254,7 +254,8 @@ async def transcribir_archivo(ruta: str, idioma: str = "es", con_tiempos: bool =
         transcript = res.get("transcript") or res.get("text") or ""
         entry = {"url": f"archivo:{path.name}", "title": path.name, "platform": "video" if is_video else "whatsapp",
                  "lang": data["target_lang"], "transcript": transcript, "segments": res.get("segments") or [],
-                 "srt": res.get("srt") or "", "raw_transcript": res.get("raw_transcript") or ""}
+                 "srt": res.get("srt") or "", "raw_transcript": res.get("raw_transcript") or "",
+                 "file_key": res.get("file_key") or ""}
         try:
             saved = (await _call(client, "POST", "/history", json=entry)).json()
             res["history_id"] = saved.get("id")
@@ -388,6 +389,7 @@ async def descargar(url: str, carpeta: str = "", formato: str = "best") -> str:
                     raise ClipaError(r.json().get("detail") or r.text)
                 except ValueError:
                     raise ClipaError(r.text[:400])
+            missing = r.headers.get("x-clipa-faltaron", "")
             cd = r.headers.get("content-disposition", "")
             m = re.search(r"filename\*=UTF-8''([^;]+)", cd) or re.search(r'filename="?([^";]+)"?', cd)
             from urllib.parse import unquote
@@ -397,7 +399,8 @@ async def descargar(url: str, carpeta: str = "", formato: str = "best") -> str:
             with path.open("wb") as f:
                 async for chunk in r.aiter_bytes(1 << 16):
                     f.write(chunk)
-    return f"Descargado: {path} ({path.stat().st_size / 1_048_576:.1f} MB)"
+    note = f"\nATENCIÓN: el .zip está incompleto, no se pudieron bajar los archivos {missing} del carrusel." if missing else ""
+    return f"Descargado: {path} ({path.stat().st_size / 1_048_576:.1f} MB){note}"
 
 
 def main():

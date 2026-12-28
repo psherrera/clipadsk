@@ -4,7 +4,9 @@ que es chico y se pierde al borrar los datos de navegación).
 
 Funciones puras sobre una ruta de base de datos: se testean con una base temporal.
 Cada transcripción se identifica por su enlace (o "whatsapp:archivo" / "video:archivo"
-para archivos subidos): volver a transcribir el mismo enlace actualiza la entrada.
+para archivos subidos): volver a transcribir el mismo enlace actualiza la entrada, salvo que
+esté corregida a mano: en ese caso la versión nueva se guarda aparte. Los archivos subidos
+llevan además una huella del contenido (file_key), porque el nombre solo se repite.
 """
 import json
 import re
@@ -33,7 +35,8 @@ CREATE TABLE IF NOT EXISTS history (
     segments TEXT,
     search_text TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    edited INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at DESC);
 """
@@ -62,6 +65,11 @@ def _connect(db_path: str) -> sqlite3.Connection:
 def init(db_path: str):
     with _connect(db_path) as conn:
         conn.executescript(_SCHEMA)
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(history)")}
+        if "edited" not in columns:  # bases anteriores a la 3.4.2
+            conn.execute("ALTER TABLE history ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
+            # Antes no se anotaba qué se corrigió a mano. Ante la duda (se modificó después de creada), se protege.
+            conn.execute("UPDATE history SET edited = 1 WHERE updated_at != created_at")
 
 
 def _duration_from_segments(segments) -> Optional[float]:
@@ -106,8 +114,34 @@ def make_snippet(text: str, query_norm: str) -> str:
     return ("..." if start else "") + snippet + ("..." if end < len(text) else "")
 
 
+def _base_key(entry: dict) -> str:
+    url, file_key = (entry.get("url") or "").strip(), (entry.get("file_key") or "").strip()
+    return f"{url}|{file_key}" if url and file_key else url
+
+
+def _free_key(conn: sqlite3.Connection, base: str) -> str:
+    """Primera clave que se puede escribir sin pisar una versión corregida a mano."""
+    key, n = base, 1
+    while True:
+        row = conn.execute("SELECT edited FROM history WHERE key = ?", (key,)).fetchone()
+        if not row or not row["edited"]:
+            return key
+        n += 1
+        key = f"{base} [v{n}]"
+
+
+def has_edited(db_path: str, entry: dict) -> bool:
+    """¿Ya hay una versión de esta transcripción corregida a mano?"""
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT edited FROM history WHERE key = ?", (_base_key(entry),)).fetchone()
+    return bool(row and row["edited"])
+
+
 def upsert(db_path: str, entry: dict) -> int:
-    """Crea o actualiza (por enlace) una transcripción. Devuelve su id."""
+    """
+    Crea o actualiza (por enlace) una transcripción. Devuelve su id.
+    Nunca pisa una versión corregida a mano: en ese caso crea otra entrada.
+    """
     url = (entry.get("url") or "").strip()
     if not url:
         raise ValueError("Falta el enlace (url) de la transcripción.")
@@ -118,7 +152,7 @@ def upsert(db_path: str, entry: dict) -> int:
     now = _now()
     created = entry.get("date") or now
     values = {
-        "key": url, "url": url, "platform": entry.get("platform") or "", "title": title,
+        "url": url, "platform": entry.get("platform") or "", "title": title,
         "uploader": entry.get("uploader") or "", "duration": duration, "lang": entry.get("lang") or "",
         "method": entry.get("method") or "", "transcript": transcript,
         "raw_transcript": entry.get("raw_transcript") or "", "srt": entry.get("srt") or "",
@@ -127,6 +161,8 @@ def upsert(db_path: str, entry: dict) -> int:
         "created_at": created, "updated_at": now,
     }
     with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")  # elegir la clave y escribir tienen que ir juntos
+        key = values["key"] = _free_key(conn, _base_key(entry))
         conn.execute(
             """INSERT INTO history (key, url, platform, title, uploader, duration, lang, method, transcript,
                                     raw_transcript, srt, segments, search_text, created_at, updated_at)
@@ -140,7 +176,7 @@ def upsert(db_path: str, entry: dict) -> int:
                    raw_transcript = excluded.raw_transcript, srt = excluded.srt, segments = excluded.segments,
                    search_text = excluded.search_text, created_at = :now, updated_at = :now""",
             {**values, "now": now})
-        row = conn.execute("SELECT id FROM history WHERE key = ?", (url,)).fetchone()
+        row = conn.execute("SELECT id FROM history WHERE key = ?", (key,)).fetchone()
     return row["id"]
 
 
@@ -181,10 +217,11 @@ def update(db_path: str, item_id: int, transcript: Optional[str] = None, title: 
         return False
     transcript = item["transcript"] if transcript is None else transcript
     title = item["title"] if title is None else (title.strip() or item["title"])
+    edited = transcript != item["transcript"] or segments is not None
     search_text = normalize_search(" ".join([title, item["uploader"] or "", item["url"], transcript]))
     with _connect(db_path) as conn:
-        conn.execute("UPDATE history SET transcript = ?, title = ?, search_text = ?, updated_at = ? WHERE id = ?",
-                     (transcript, title, search_text, _now(), item_id))
+        conn.execute("UPDATE history SET transcript = ?, title = ?, search_text = ?, updated_at = ?, edited = MAX(edited, ?) "
+                     "WHERE id = ?", (transcript, title, search_text, _now(), int(edited), item_id))
         if segments is not None:
             conn.execute("UPDATE history SET segments = ? WHERE id = ?", (json.dumps(segments, ensure_ascii=False), item_id))
     return True

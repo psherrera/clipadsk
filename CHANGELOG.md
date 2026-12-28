@@ -1,5 +1,17 @@
 # Registro de cambios
 
+## 3.4.2 — 2026-12-28
+
+### Para no perder trabajo
+- **Correcciones a mano protegidas**: volver a transcribir un enlace ya corregido no pisa esa versión; la nueva se guarda aparte y la app avisa. Las entradas anteriores que se modificaron después de creadas también quedan protegidas.
+- **Archivos con el mismo nombre**: dos `audio.ogg` distintos ya no comparten entrada en el Historial (se distinguen por su contenido).
+- **Actualizar aplicación**: sin internet no toca ningún archivo. Si hay cambios propios en la carpeta, los conserva; si chocan con la versión nueva, avisa dónde quedaron. Tampoco los pisa con el ZIP de GitHub.
+
+### Instagram
+- Los videos de los carruseles se bajan (antes gallery-dl devolvía direcciones que Clipadsk no entendía).
+- Si el .zip sale incompleto, la app dice qué archivos faltaron.
+- Los enlaces `instagram.com/share/...` se expanden a la dirección de la publicación.
+
 ## 3.4.1 — 2026-12-03
 
 - Los enlaces `facebook.com/share/...` se expanden a la dirección de la publicación.
